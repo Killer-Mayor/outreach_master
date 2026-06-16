@@ -120,14 +120,14 @@ async def send_single(
     body_with_tracking = rewrite_links(req.body, track_id, "single")
 
     try:
-        service = get_gmail_service(user.id, require_refresh=True)
+        service = get_gmail_service(user.id)
         raw = build_message(req.to, req.subject, body_with_tracking, pixel_url)
         result = send_email(service, raw)
     except GmailConnectionError as exc:
         supabase.table("tracked_emails").delete().eq("id", track_id).execute()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Connect Gmail before sending.",
+            detail=str(exc) or "Connect Gmail before sending.",
         ) from exc
     except Exception as exc:
         logger.exception("Failed to send tracked single email")
@@ -240,11 +240,11 @@ async def send_campaign(
     )
 
     try:
-        service = get_gmail_service(user.id, require_refresh=True)
+        service = get_gmail_service(user.id)
     except GmailConnectionError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Connect Gmail before sending campaigns.",
+            detail=str(exc) or "Connect Gmail before sending campaigns.",
         ) from exc
     supabase.table("campaigns").update({"status": "sending"}).eq("id", req.campaign_id).execute()
 

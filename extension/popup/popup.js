@@ -17,100 +17,16 @@
     status.textContent = "";
   }
 
-  function splitCsvLine(line) {
-    const result = [];
-    let current = "";
-    let inQuotes = false;
-
-    for (let index = 0; index < line.length; index += 1) {
-      const char = line[index];
-      const next = line[index + 1];
-
-      if (char === '"' && next === '"') {
-        current += '"';
-        index += 1;
-      } else if (char === '"') {
-        inQuotes = !inQuotes;
-      } else if (char === "," && !inQuotes) {
-        result.push(current.trim());
-        current = "";
-      } else {
-        current += char;
-      }
+  function configuredChromeClientId() {
+    const clientId = chrome.runtime.getManifest()?.oauth2?.client_id || "";
+    if (!clientId || clientId.includes("YOUR_") || clientId.includes("PASTE_")) {
+      throw new Error("Set oauth2.client_id in extension/manifest.json to your Chrome Extension OAuth client ID.");
     }
-
-    result.push(current.trim());
-    return result;
-  }
-
-  function parseRecipients(csv) {
-    const lines = csv
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-
-    if (lines.length < 2) throw new Error("Add a header row and at least one recipient.");
-
-    const headers = splitCsvLine(lines[0]).map((header) => header.trim());
-    const emailIndex = headers.findIndex((header) => header.toLowerCase() === "email");
-    if (emailIndex === -1) throw new Error("Recipients CSV must include an email column.");
-
-    return lines.slice(1).map((line) => {
-      const values = splitCsvLine(line);
-      const email = values[emailIndex];
-      if (!email) throw new Error("Every recipient row needs an email.");
-
-      const variables = {};
-      headers.forEach((header, index) => {
-        if (index !== emailIndex && header) variables[header] = values[index] || "";
-      });
-
-      return { email, variables };
-    });
-  }
-
-  function personalize(template, variables) {
-    return String(template || "").replace(/{{\s*([A-Za-z0-9_.-]+)\s*}}/g, (match, key) =>
-      Object.prototype.hasOwnProperty.call(variables, key) ? variables[key] : match
-    );
-  }
-
-  function buildFollowupRules() {
-    const subject = $("fu1-subject").value.trim();
-    const body = $("fu1-body").value.trim();
-    if (!subject && !body) return [];
-    if (!subject || !body) throw new Error("Follow-up subject and body are both required.");
-
-    return [
-      {
-        delay_days: Number($("fu1-days").value || 3),
-        trigger: $("fu1-trigger").value,
-        subject_template: subject,
-        body_template: body
-      }
-    ];
-  }
-
-  function buildCampaignPayload() {
-    const recipients = parseRecipients($("recipients").value);
-    const name = $("campaign-name").value.trim();
-    const subject = $("subject").value.trim();
-    const body = $("body").value.trim();
-
-    if (!name) throw new Error("Campaign name is required.");
-    if (!subject) throw new Error("Subject line is required.");
-    if (!body) throw new Error("Email body is required.");
-
-    return {
-      name,
-      subject_template: subject,
-      body_template: body,
-      recipients,
-      followup_rules: buildFollowupRules()
-    };
+    return clientId;
   }
 
   function getAuthToken(interactive) {
+    configuredChromeClientId();
     return new Promise((resolve, reject) => {
       chrome.identity.getAuthToken({ interactive }, (token) => {
         if (chrome.runtime.lastError || !token) {
@@ -120,17 +36,6 @@
         resolve(token);
       });
     });
-  }
-
-  async function apiFetch(path, options) {
-    let token = await getAuthToken(true);
-    let response = await fetch(`${CONFIG.BACKEND_URL}${path}`, withAuth(options, token));
-    if (response.status === 401) {
-      await chrome.identity.removeCachedAuthToken({ token });
-      token = await getAuthToken(true);
-      response = await fetch(`${CONFIG.BACKEND_URL}${path}`, withAuth(options, token));
-    }
-    return response;
   }
 
   function withAuth(options, token) {
@@ -144,63 +49,93 @@
     };
   }
 
-  async function sendCampaign() {
+  async function apiFetch(path, options = {}, interactive = false) {
+    let token = await getAuthToken(interactive);
+    let response = await fetch(`${CONFIG.BACKEND_URL}${path}`, withAuth(options, token));
+    if (response.status === 401) {
+      await chrome.identity.removeCachedAuthToken({ token });
+      token = await getAuthToken(true);
+      response = await fetch(`${CONFIG.BACKEND_URL}${path}`, withAuth(options, token));
+    }
+    return response;
+  }
+
+  async function connectToken(interactive) {
+    let token = await getAuthToken(interactive);
+    let response = await fetch(
+      `${CONFIG.BACKEND_URL}/auth/connect`,
+      withAuth(
+        {
+          method: "POST",
+          body: JSON.stringify({ access_token: token })
+        },
+        token
+      )
+    );
+
+    if (response.status === 401) {
+      await chrome.identity.removeCachedAuthToken({ token });
+      token = await getAuthToken(true);
+      response = await fetch(
+        `${CONFIG.BACKEND_URL}/auth/connect`,
+        withAuth(
+          {
+            method: "POST",
+            body: JSON.stringify({ access_token: token })
+          },
+          token
+        )
+      );
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.detail || "Could not connect Gmail.");
+    }
+    return payload;
+  }
+
+  function setGmailStatus(connected, email, message) {
+    $("gmail-connect-title").textContent = connected ? "Gmail connected" : "Gmail not connected";
+    $("gmail-connect-meta").textContent = connected
+      ? `${email || "Your Gmail account"} is ready.`
+      : message || "Connect the Gmail account OutreachKit should use.";
+    $("connect-gmail-btn").textContent = connected ? "Reconnect Gmail" : "Connect Gmail";
+  }
+
+  async function refreshGmailStatus() {
+    try {
+      const response = await apiFetch("/auth/gmail/status", { method: "GET" });
+      if (!response.ok) throw new Error("Could not check Gmail connection.");
+      const data = await response.json();
+      setGmailStatus(Boolean(data.connected), data.email);
+    } catch (error) {
+      setGmailStatus(false, "", error.message || "Sign in with Chrome and connect Gmail.");
+    }
+  }
+
+  async function connectGmail() {
     clearStatus();
-    const button = $("send-btn");
-    button.disabled = true;
-    button.textContent = "Sending...";
+    $("connect-gmail-btn").disabled = true;
+    $("connect-gmail-btn").textContent = "Connecting...";
 
     try {
-      const payload = buildCampaignPayload();
-      const createResponse = await apiFetch("/send/campaign", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-
-      if (!createResponse.ok) {
-        const error = await createResponse.json().catch(() => ({}));
-        throw new Error(error.detail || "Campaign creation failed.");
-      }
-
-      const campaign = await createResponse.json();
-      const sendResponse = await apiFetch("/send/campaign/send", {
-        method: "POST",
-        body: JSON.stringify({ campaign_id: campaign.campaign_id })
-      });
-
-      if (!sendResponse.ok) {
-        const error = await sendResponse.json().catch(() => ({}));
-        throw new Error(error.detail || "Campaign send failed.");
-      }
-
-      const result = await sendResponse.json();
-      showStatus(`Campaign sent to ${result.sent} recipient${result.sent === 1 ? "" : "s"}.`, "success");
+      const data = await connectToken(true);
+      setGmailStatus(true, data.email);
+      showStatus("Gmail connected.", "success");
     } catch (error) {
-      showStatus(error.message || "Could not send campaign.", "error");
+      setGmailStatus(false, "", error.message || "Could not connect Gmail.");
+      showStatus(error.message || "Could not connect Gmail.", "error");
     } finally {
-      button.disabled = false;
-      button.textContent = "Send Campaign";
+      $("connect-gmail-btn").disabled = false;
     }
   }
 
-  function previewFirstEmail() {
-    clearStatus();
-    try {
-      const payload = buildCampaignPayload();
-      const first = payload.recipients[0];
-      const subject = personalize(payload.subject_template, first.variables);
-      const body = personalize(payload.body_template, first.variables);
-      const preview = $("preview");
-      preview.className = "visible";
-      preview.innerHTML = `
-        <strong>${subject.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</strong>
-        <div style="margin-top: 8px">${body}</div>
-      `;
-    } catch (error) {
-      showStatus(error.message || "Could not build preview.", "error");
-    }
+  function openGmailCompose() {
+    chrome.tabs.create({ url: "https://mail.google.com/mail/u/0/#inbox?compose=new" });
   }
 
-  $("send-btn").addEventListener("click", sendCampaign);
-  $("preview-btn").addEventListener("click", previewFirstEmail);
+  $("connect-gmail-btn").addEventListener("click", connectGmail);
+  $("open-compose-btn").addEventListener("click", openGmailCompose);
+  refreshGmailStatus();
 })();

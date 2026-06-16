@@ -1,6 +1,4 @@
-import base64
 import datetime as dt
-import json
 import logging
 import os
 from dataclasses import dataclass
@@ -8,12 +6,17 @@ from typing import Any
 
 import httpx
 from fastapi import Header, HTTPException, status
-from google.auth.transport.requests import Request as GoogleRequest
-from google.oauth2 import id_token
 
 from db.client import supabase
 
 logger = logging.getLogger(__name__)
+
+TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
+GMAIL_SCOPES = {
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+}
 
 
 @dataclass(frozen=True)
@@ -41,88 +44,98 @@ def _extract_bearer(authorization: str | None) -> str:
     return token.strip()
 
 
-def _decode_jwt_payload(token: str) -> dict[str, Any] | None:
-    parts = token.split(".")
-    if len(parts) != 3:
-        return None
-
-    payload = parts[1]
-    payload += "=" * (-len(payload) % 4)
-    try:
-        return json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
-    except (ValueError, json.JSONDecodeError):
-        return None
-
-
-async def _fetch_google_userinfo(token: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            "https://www.googleapis.com/oauth2/v3/userinfo",
-            headers={"Authorization": f"Bearer {token}"},
+def _chrome_oauth_client_id() -> str:
+    client_id = os.getenv("CHROME_OAUTH_CLIENT_ID")
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CHROME_OAUTH_CLIENT_ID is not configured",
         )
-    if resp.status_code != 200:
+    return client_id
+
+
+def _scope_set(claims: dict[str, Any]) -> set[str]:
+    scopes = claims.get("scope") or claims.get("scopes") or ""
+    if isinstance(scopes, list):
+        return {str(scope) for scope in scopes}
+    return {scope for scope in str(scopes).split() if scope}
+
+
+def _validate_client(claims: dict[str, Any]) -> None:
+    expected = _chrome_oauth_client_id()
+    token_clients = {
+        str(value)
+        for value in (
+            claims.get("aud"),
+            claims.get("audience"),
+            claims.get("azp"),
+            claims.get("issued_to"),
+        )
+        if value
+    }
+    if expected not in token_clients:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google token could not be validated",
+            detail="Google token was not issued to this Chrome extension",
         )
-    return resp.json()
 
 
-async def _fetch_google_tokeninfo(token: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            "https://www.googleapis.com/oauth2/v3/tokeninfo",
-            params={"access_token": token},
-        )
-        if resp.status_code != 200:
-            resp = await client.get(
-                "https://www.googleapis.com/oauth2/v3/tokeninfo",
-                params={"id_token": token},
-            )
-
-    if resp.status_code != 200:
+def _validate_gmail_scopes(claims: dict[str, Any]) -> None:
+    granted = _scope_set(claims)
+    missing = sorted(GMAIL_SCOPES - granted)
+    if missing:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google token could not be validated",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Google token is missing required Gmail scopes",
         )
-    return resp.json()
 
 
-async def _google_claims_from_token(token: str) -> dict[str, Any]:
-    audience = os.getenv("CHROME_OAUTH_CLIENT_ID") or os.getenv("GMAIL_CLIENT_ID")
-
-    if token.count(".") == 2 and audience:
+def token_expires_at(claims: dict[str, Any]) -> dt.datetime | None:
+    expires_in = claims.get("expires_in")
+    if expires_in is not None:
         try:
-            return id_token.verify_oauth2_token(token, GoogleRequest(), audience)
-        except ValueError:
-            logger.info("Bearer token was not a verifiable Google ID token")
+            return dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=int(expires_in))
+        except (TypeError, ValueError):
+            logger.info("Google tokeninfo returned an invalid expires_in value")
 
-    claims = await _fetch_google_tokeninfo(token)
+    exp = claims.get("exp")
+    if exp is not None:
+        try:
+            return dt.datetime.fromtimestamp(int(exp), tz=dt.timezone.utc)
+        except (TypeError, ValueError, OSError):
+            logger.info("Google tokeninfo returned an invalid exp value")
 
-    if audience and claims.get("aud") and claims["aud"] != audience:
+    return None
+
+
+async def validate_google_access_token(access_token: str) -> dict[str, Any]:
+    if not access_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token audience does not match this OAuth client",
+            detail="Missing Google access token",
         )
 
-    if not claims.get("email"):
-        claims.update(await _fetch_google_userinfo(token))
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(TOKENINFO_URL, params={"access_token": access_token})
 
-    if not claims.get("sub"):
-        decoded = _decode_jwt_payload(token)
-        if decoded and decoded.get("sub"):
-            claims["sub"] = decoded["sub"]
+    if response.status_code != 200:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google access token could not be validated",
+        )
 
+    claims = response.json()
+    _validate_client(claims)
+    _validate_gmail_scopes(claims)
     return claims
 
 
 def upsert_google_user(
     claims: dict[str, Any],
     access_token: str,
-    refresh_token: str | None = None,
     expires_at: dt.datetime | None = None,
 ) -> CurrentUser:
-    google_id = claims.get("sub")
+    google_id = claims.get("sub") or claims.get("user_id")
     email = claims.get("email")
     if not google_id:
         raise HTTPException(
@@ -143,17 +156,16 @@ def upsert_google_user(
             or []
         )
 
+        payload = {
+            "email": email,
+            "google_access_token": access_token,
+            "google_refresh_token": None,
+            "google_token_expires_at": expires_at.isoformat() if expires_at else None,
+        }
+
         if existing:
             row = existing[0]
-            update_payload = {
-                "email": email,
-                "google_access_token": access_token,
-            }
-            if refresh_token:
-                update_payload["google_refresh_token"] = refresh_token
-            if expires_at:
-                update_payload["google_token_expires_at"] = expires_at.isoformat()
-            supabase.table("users").update(update_payload).eq("id", row["id"]).execute()
+            supabase.table("users").update(payload).eq("id", row["id"]).execute()
             return CurrentUser(
                 id=row["id"],
                 email=email,
@@ -163,14 +175,8 @@ def upsert_google_user(
 
         insert_payload = {
             "google_id": google_id,
-            "email": email,
-            "google_access_token": access_token,
+            **payload,
         }
-        if refresh_token:
-            insert_payload["google_refresh_token"] = refresh_token
-        if expires_at:
-            insert_payload["google_token_expires_at"] = expires_at.isoformat()
-
         inserted = supabase.table("users").insert(insert_payload).execute().data
         row = inserted[0] if isinstance(inserted, list) else inserted
         return CurrentUser(
@@ -187,7 +193,11 @@ def upsert_google_user(
         ) from exc
 
 
+async def connect_google_access_token(access_token: str) -> CurrentUser:
+    claims = await validate_google_access_token(access_token)
+    return upsert_google_user(claims, access_token, token_expires_at(claims))
+
+
 async def get_current_user(authorization: str | None = Header(default=None)) -> CurrentUser:
     token = _extract_bearer(authorization)
-    claims = await _google_claims_from_token(token)
-    return upsert_google_user(claims, token)
+    return await connect_google_access_token(token)

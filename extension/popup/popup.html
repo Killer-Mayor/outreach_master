@@ -9,7 +9,7 @@
       }
 
       body {
-        width: 480px;
+        width: 320px;
         margin: 0;
         padding: 16px;
         background: #ffffff;
@@ -18,94 +18,32 @@
       }
 
       h1 {
-        margin: 0 0 14px;
+        margin: 0 0 12px;
         color: #174ea6;
         font-size: 17px;
         line-height: 1.2;
       }
 
-      .connect-panel {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 10px;
-        align-items: center;
-        margin-bottom: 14px;
+      .status-card {
         padding: 10px;
         border: 1px solid #dadce0;
         border-radius: 8px;
         background: #f8fafd;
       }
 
-      .connect-title {
-        font-weight: 700;
-        color: #202124;
-      }
-
-      .connect-meta {
-        margin-top: 2px;
-        color: #5f6368;
-        font-size: 11px;
-      }
-
-      label {
-        display: block;
-        margin-top: 12px;
-        color: #3c4043;
+      .status-title {
         font-weight: 700;
       }
 
-      input,
-      textarea,
-      select {
-        width: 100%;
-        margin-top: 5px;
-        padding: 8px;
-        border: 1px solid #dadce0;
-        border-radius: 6px;
-        color: #202124;
-        font: 13px/1.35 Arial, sans-serif;
-      }
-
-      textarea {
-        min-height: 96px;
-        resize: vertical;
-      }
-
-      .hint {
+      .status-meta {
         margin-top: 3px;
-        color: #6b7280;
-        font-size: 11px;
-      }
-
-      .section {
-        margin-top: 16px;
-        padding-top: 14px;
-        border-top: 1px solid #e8eaed;
-      }
-
-      .section-title {
-        margin: 0 0 8px;
-        font-size: 13px;
-        font-weight: 700;
-      }
-
-      .followup-block {
-        padding: 12px;
-        border: 1px solid #e8eaed;
-        border-radius: 8px;
-        background: #f8fafd;
-      }
-
-      .row {
-        display: grid;
-        grid-template-columns: 110px 1fr;
-        gap: 8px;
-        align-items: end;
+        color: #5f6368;
+        font-size: 12px;
       }
 
       .btn {
         width: 100%;
-        min-height: 38px;
+        min-height: 36px;
         margin-top: 12px;
         border-radius: 6px;
         cursor: pointer;
@@ -128,13 +66,6 @@
         color: #174ea6;
       }
 
-      .btn-inline {
-        min-width: 118px;
-        min-height: 32px;
-        margin: 0;
-        padding: 0 10px;
-      }
-
       #status {
         display: none;
         margin-top: 12px;
@@ -154,75 +85,19 @@
         background: #fce8e6;
         color: #c5221f;
       }
-
-      #preview {
-        display: none;
-        margin-top: 12px;
-        padding: 10px;
-        border: 1px solid #e8eaed;
-        border-radius: 8px;
-        background: #ffffff;
-        max-height: 220px;
-        overflow: auto;
-      }
-
-      #preview.visible {
-        display: block;
-      }
     </style>
   </head>
   <body>
-    <h1>OutreachKit Campaign</h1>
+    <h1>OutreachKit</h1>
 
-    <div id="gmail-connect-panel" class="connect-panel">
-      <div>
-        <div id="gmail-connect-title" class="connect-title">Checking Gmail</div>
-        <div id="gmail-connect-meta" class="connect-meta">Looking for a connected account.</div>
-      </div>
-      <button id="connect-gmail-btn" class="btn btn-secondary btn-inline" type="button">Connect Gmail</button>
+    <div class="status-card">
+      <div id="gmail-connect-title" class="status-title">Checking Gmail</div>
+      <div id="gmail-connect-meta" class="status-meta">Looking for a connected account.</div>
     </div>
 
-    <label for="campaign-name">Campaign Name</label>
-    <input id="campaign-name" type="text" placeholder="June founder outreach" />
+    <button id="open-compose-btn" class="btn btn-primary" type="button">Open Gmail Compose</button>
+    <button id="connect-gmail-btn" class="btn btn-secondary" type="button">Connect Gmail</button>
 
-    <label for="subject">Subject Line</label>
-    <input id="subject" type="text" placeholder="Hey {{first_name}}, quick question" />
-    <div class="hint">Use placeholders like {{first_name}}, {{company}}, and {{role}}.</div>
-
-    <label for="body">Email Body</label>
-    <textarea id="body" placeholder="Hi {{first_name}},&#10;&#10;I wanted to reach out because..."></textarea>
-
-    <label for="recipients">Recipients CSV</label>
-    <textarea
-      id="recipients"
-      placeholder="email,first_name,company&#10;alex@example.com,Alex,Acme"
-      style="min-height: 82px"
-    ></textarea>
-    <div class="hint">First row must be headers. The email column is required.</div>
-
-    <div class="section">
-      <p class="section-title">Follow-up Rule</p>
-      <div class="followup-block">
-        <div class="row">
-          <label for="fu1-days">Days</label>
-          <label for="fu1-trigger">Trigger</label>
-          <input id="fu1-days" type="number" min="1" value="3" />
-          <select id="fu1-trigger">
-            <option value="no_reply">If no reply</option>
-            <option value="no_open">If not opened</option>
-          </select>
-        </div>
-        <label for="fu1-subject">Follow-up Subject</label>
-        <input id="fu1-subject" type="text" placeholder="Following up on my note" />
-        <label for="fu1-body">Follow-up Body</label>
-        <textarea id="fu1-body" style="min-height: 64px" placeholder="Hi {{first_name}}, following up here."></textarea>
-      </div>
-    </div>
-
-    <button id="send-btn" class="btn btn-primary" type="button">Send Campaign</button>
-    <button id="preview-btn" class="btn btn-secondary" type="button">Preview First Email</button>
-
-    <div id="preview"></div>
     <div id="status"></div>
 
     <script src="../config.js"></script>

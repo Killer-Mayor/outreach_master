@@ -1,6 +1,7 @@
 (function () {
   const CONFIG = globalThis.OUTREACHKIT_CONFIG || { BACKEND_URL: "http://localhost:8000" };
   let cachedEmails = [];
+  let gmailConnected = false;
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -11,15 +12,34 @@
       .replace(/'/g, "&#039;");
   }
 
-  function getAuthToken(interactive) {
+  function runtimeRequest(message) {
     return new Promise((resolve, reject) => {
-      chrome.identity.getAuthToken({ interactive }, (token) => {
-        if (chrome.runtime.lastError || !token) {
-          reject(new Error(chrome.runtime.lastError?.message || "Could not sign in"));
+      chrome.runtime.sendMessage(message, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
           return;
         }
-        resolve(token);
+        if (!response?.ok) {
+          reject(new Error(response?.error || "Extension background request failed"));
+          return;
+        }
+        resolve(response);
       });
+    });
+  }
+
+  async function getAuthToken(interactive) {
+    const response = await runtimeRequest({
+      type: "OUTREACHKIT_GET_AUTH_TOKEN",
+      interactive
+    });
+    return response.token;
+  }
+
+  async function removeCachedAuthToken(token) {
+    await runtimeRequest({
+      type: "OUTREACHKIT_REMOVE_AUTH_TOKEN",
+      token
     });
   }
 
@@ -27,7 +47,7 @@
     let token = await getAuthToken(false);
     let response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     if (response.status === 401) {
-      await chrome.identity.removeCachedAuthToken({ token });
+      await removeCachedAuthToken(token);
       token = await getAuthToken(true);
       response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     }
@@ -110,6 +130,61 @@
     }
   }
 
+  function renderGmailStatus(connected, email, message) {
+    gmailConnected = connected;
+    const status = document.getElementById("outkit-gmail-status");
+    const button = document.getElementById("outkit-connect-gmail");
+    if (!status || !button) return;
+
+    status.classList.toggle("connected", connected);
+    status.textContent = connected
+      ? `Sending from ${email || "connected Gmail"}`
+      : message || "Gmail not connected";
+    button.textContent = connected ? "Reconnect Gmail" : "Connect Gmail";
+  }
+
+  async function loadGmailStatus() {
+    try {
+      const response = await authorizedFetch(`${CONFIG.BACKEND_URL}/auth/gmail/status`);
+      if (!response.ok) throw new Error("Could not check Gmail");
+      const data = await response.json();
+      renderGmailStatus(Boolean(data.connected), data.email);
+    } catch (error) {
+      renderGmailStatus(false, "", "Sign in and connect Gmail");
+    }
+  }
+
+  async function connectGmail() {
+    renderGmailStatus(false, "", "Connecting Gmail...");
+    try {
+      const response = await runtimeRequest({
+        type: "OUTREACHKIT_CONNECT_GMAIL",
+        interactive: true
+      });
+      renderGmailStatus(true, response.email);
+      await loadTrackedEmails();
+    } catch (error) {
+      renderGmailStatus(false, "", error.message || "Could not connect Gmail");
+    }
+  }
+
+  function openGmailCompose() {
+    const selectors = [
+      '[gh="cm"]',
+      '.T-I.T-I-KE.L3',
+      'div[role="button"][aria-label^="Compose"]'
+    ];
+    const composeButton = selectors
+      .map((selector) => document.querySelector(selector))
+      .find(Boolean);
+
+    if (composeButton) {
+      composeButton.click();
+    } else {
+      window.location.hash = "inbox?compose=new";
+    }
+  }
+
   function injectSidebar() {
     const existing = document.getElementById("outkit-sidebar");
     if (existing) {
@@ -132,7 +207,9 @@
       </div>
       <div id="outkit-email-list"></div>
       <div class="outkit-sidebar-footer">
-        <button id="outkit-new-campaign" class="outkit-primary" type="button">New Campaign</button>
+        <div id="outkit-gmail-status" class="outkit-gmail-status">Checking Gmail...</div>
+        <button id="outkit-connect-gmail" class="outkit-secondary" type="button">Connect Gmail</button>
+        <button id="outkit-new-campaign" class="outkit-primary" type="button">Compose Campaign</button>
       </div>
     `;
 
@@ -142,15 +219,20 @@
     });
     document.getElementById("outkit-refresh").addEventListener("click", loadTrackedEmails);
     document.getElementById("outkit-search").addEventListener("input", applySearch);
+    document.getElementById("outkit-connect-gmail").addEventListener("click", connectGmail);
     document.getElementById("outkit-new-campaign").addEventListener("click", () => {
-      window.open(chrome.runtime.getURL("popup/popup.html"), "_blank", "width=520,height=760");
+      openGmailCompose();
     });
 
     loadTrackedEmails();
+    loadGmailStatus();
   }
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === "OUTREACHKIT_REFRESH") loadTrackedEmails();
+    if (message?.type === "OUTREACHKIT_REFRESH") {
+      loadTrackedEmails();
+      loadGmailStatus();
+    }
   });
 
   globalThis.OutreachKitSidebar = { injectSidebar };

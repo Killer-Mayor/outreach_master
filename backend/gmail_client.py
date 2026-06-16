@@ -1,13 +1,11 @@
 import base64
 import datetime as dt
 import logging
-import os
 import re
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any
 
-from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
@@ -20,62 +18,50 @@ class GmailConnectionError(RuntimeError):
     pass
 
 
-def _google_oauth_client_id() -> str | None:
-    return os.getenv("GOOGLE_OAUTH_CLIENT_ID") or os.getenv("GMAIL_CLIENT_ID")
-
-
-def _google_oauth_client_secret() -> str | None:
-    return os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or os.getenv("GMAIL_CLIENT_SECRET")
-
-
 def _parse_expiry(value: str | None) -> dt.datetime | None:
     if not value:
         return None
-    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
 
 
 def get_gmail_service(
     user_id: str,
     access_token: str | None = None,
-    require_refresh: bool = False,
 ):
     """Build an authenticated Gmail service for a user."""
     row = (
         supabase.table("users")
-        .select("google_access_token, google_refresh_token, google_token_expires_at")
+        .select("google_access_token, google_token_expires_at")
         .eq("id", user_id)
         .limit(1)
         .execute()
         .data
     )
     data: dict[str, Any] = row[0] if row else {}
-    refresh_token = data.get("google_refresh_token")
+    token = data.get("google_access_token") or access_token
+    expiry = _parse_expiry(data.get("google_token_expires_at"))
 
-    if require_refresh and not refresh_token:
+    if not token:
         raise GmailConnectionError("Connect Gmail before sending.")
 
+    if expiry and expiry <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=60):
+        raise GmailConnectionError("Reconnect Gmail before sending.")
+
     creds = Credentials(
-        token=data.get("google_access_token") or access_token,
-        refresh_token=refresh_token,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=_google_oauth_client_id(),
-        client_secret=_google_oauth_client_secret(),
+        token=token,
         scopes=[
             "https://www.googleapis.com/auth/gmail.send",
             "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/gmail.modify",
         ],
-        expiry=_parse_expiry(data.get("google_token_expires_at")),
+        expiry=expiry,
     )
 
-    if not creds.valid and creds.refresh_token:
-        creds.refresh(Request())
-        supabase.table("users").update(
-            {
-                "google_access_token": creds.token,
-                "google_token_expires_at": creds.expiry.isoformat() if creds.expiry else None,
-            }
-        ).eq("id", user_id).execute()
+    if not creds.valid:
+        raise GmailConnectionError("Reconnect Gmail before sending.")
 
     return build("gmail", "v1", credentials=creds, cache_discovery=False)
 

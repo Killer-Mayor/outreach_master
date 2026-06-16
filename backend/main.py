@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from routers import emails, followups, google_oauth, send, track
+from routers import auth_connect, emails, followups, send, track
 from scheduler import shutdown_scheduler, start_scheduler
 
 load_dotenv()
@@ -35,7 +35,7 @@ app.include_router(track.router)
 app.include_router(send.router)
 app.include_router(followups.router)
 app.include_router(emails.router)
-app.include_router(google_oauth.router)
+app.include_router(auth_connect.router)
 
 
 @app.get("/health")

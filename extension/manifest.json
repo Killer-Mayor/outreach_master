@@ -3,7 +3,13 @@
   "name": "OutreachKit",
   "version": "1.0.0",
   "description": "Email tracking, mail merge, and follow-up sequences for Gmail",
-  "permissions": ["identity", "storage", "alarms", "notifications"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwCbAwbBy1xVG4X7ejqjRIj5Mcg3mopiaGNqSnBrYBPm2PLhecjqQ4DkkW1dRUTVJZPZPl7XKYQoTcWckNhadbjGeajo/9PnFb2XAw/0j09CYQs8zPjLCgISYt4DtGmxS8dmug0DOddnOLSbi2BwqgcmdbXfXmW00+R3ar5BA40Wi82+LRZD2nxV0E4jEIVWShAtx5Db2cWsB2keNZiMc0UyJ+geLrCIibVAA/b2JaZmztzi1JDmvsXCZHFFlzbn7bjcAfvARilmCNxaHQmXvBEzcoT2V7NwINY/Dof7lj3NUQMKmvaO+0KlO4ooJXeFKWKi+QKtqYVlUCaLgKoHc8wIDAQAB",
+  "permissions": [
+    "identity",
+    "storage",
+    "alarms",
+    "notifications"
+  ],
   "host_permissions": [
     "https://mail.google.com/*",
     "http://localhost:8000/*",
@@ -15,14 +21,18 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://mail.google.com/*"],
+      "matches": [
+        "https://mail.google.com/*"
+      ],
       "js": [
         "config.js",
         "content/compose-toolbar.js",
         "content/sidebar.js",
         "content/gmail-injector.js"
       ],
-      "css": ["styles/sidebar.css"],
+      "css": [
+        "styles/sidebar.css"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -31,7 +41,7 @@
     "default_title": "OutreachKit"
   },
   "oauth2": {
-    "client_id": "YOUR_GOOGLE_OAUTH_CLIENT_ID",
+    "client_id": "785300749451-9k27qp2h4vs4k1t2g4ee6lc5q8nu55ll.apps.googleusercontent.com",
     "scopes": [
       "https://www.googleapis.com/auth/gmail.send",
       "https://www.googleapis.com/auth/gmail.readonly",
